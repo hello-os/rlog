@@ -1,0 +1,34 @@
+# Build artifacts
+bin/
+gen/
+out/
+build/
+.gradle/
+
+# IDE files
+.idea/
+*.iml
+*.iws
+*.ipr
+.project
+.classpath
+.settings/
+
+# Local configuration
+local.properties
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Android specific
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aar
+*.jks
+
+# --- Vosk Models (Large files) ---
+# Exclude the model folder to stay under GitHub's 100MB limit
+/app/src/main/assets/model-cn/
