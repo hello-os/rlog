@@ -13,9 +13,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -87,10 +88,16 @@ fun FullStackAudioScreen(modifier: Modifier = Modifier) {
 
     fun startRecording() {
         Log.d(tag, "StartRecording requested")
+        val model = voskModel ?: run {
+            statusText = "模型未就绪"
+            return
+        }
+
         if (recordFile.exists()) recordFile.delete()
         audioFileExists = false
         isRecording = true
-        statusText = "正在录音 (16kHz PCM)..."
+        resultText = "" // 清空上次识别结果
+        statusText = "正在录音并实时识别..."
         
         thread {
             val sampleRate = 16000
@@ -100,41 +107,79 @@ fun FullStackAudioScreen(modifier: Modifier = Modifier) {
             
             var recorder: AudioRecord? = null
             var fos: FileOutputStream? = null
+            var recognizer: Recognizer? = null
             
             try {
+                // 确保有权限
+                if (androidx.core.app.ActivityCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    context.mainExecutor.execute { statusText = "录音权限不足" }
+                    return@thread
+                }
+
+                recognizer = Recognizer(model, 16000.0f)
                 recorder = AudioRecord(MediaRecorder.AudioSource.MIC, sampleRate, channelConfig, audioFormat, bufferSize)
                 fos = FileOutputStream(recordFile)
                 val data = ByteArray(bufferSize)
                 
+                val confirmedText = StringBuilder()
+                
                 recorder.startRecording()
-                Log.d(tag, "AudioRecord started")
+                Log.d(tag, "AudioRecord started with Real-time ASR")
                 
                 while (isRecording) {
                     val read = recorder.read(data, 0, data.size)
-                    if (read > 0) fos.write(data, 0, read)
+                    if (read > 0) {
+                        fos.write(data, 0, read)
+                        
+                        // 实时语音识别
+                        if (recognizer.acceptWaveForm(data, read)) {
+                            val res = JSONObject(recognizer.result).optString("text", "")
+                            if (res.isNotEmpty()) {
+                                confirmedText.append(res).append(" ")
+                            }
+                        }
+                        
+                        // 获取中间结果（当前正在说的词）
+                        val partial = JSONObject(recognizer.partialResult).optString("partial", "")
+                        val currentDisplay = confirmedText.toString() + partial
+                        
+                        context.mainExecutor.execute {
+                            resultText = currentDisplay
+                        }
+                    }
                 }
                 
-                Log.d(tag, "Loop ended, releasing resources")
+                Log.d(tag, "Recording stopped, finalizing...")
                 recorder.stop()
-                recorder.release()
-                fos.close()
                 
-                // 强制在主线程更新 UI 状态
-                context.getMainExecutor().execute {
+                // 处理最后一段语音
+                val finalRes = JSONObject(recognizer.finalResult).optString("text", "")
+                if (finalRes.isNotEmpty()) {
+                    confirmedText.append(finalRes)
+                }
+                val totalText = confirmedText.toString().trim()
+                
+                // 保存到文本文件
+                textFile.writeText(totalText)
+                
+                context.mainExecutor.execute {
+                    resultText = totalText
                     audioFileExists = true
-                    Log.d(tag, "audioFileExists set to true on Main Thread")
+                    textFileExists = true
+                    statusText = "录音结束，结果已保存"
                 }
             } catch (e: Exception) {
-                Log.e(tag, "Recording error: ${e.message}", e)
-                context.getMainExecutor().execute {
-                    statusText = "录音失败：${e.message}"
+                Log.e(tag, "Recording/ASR error: ${e.message}", e)
+                context.mainExecutor.execute {
+                    statusText = "处理失败：${e.message}"
                     isRecording = false
                 }
             } finally {
                 try {
                     recorder?.release()
                     fos?.close()
-                } catch (e: Exception) {}
+                    recognizer?.close()
+                } catch (ignored: Exception) {}
             }
         }
     }
@@ -142,7 +187,6 @@ fun FullStackAudioScreen(modifier: Modifier = Modifier) {
     fun stopRecording() {
         Log.d(tag, "StopRecording requested")
         isRecording = false
-        statusText = "正在保存录音..."
     }
 
     fun decodeAudio() {
@@ -170,15 +214,19 @@ fun FullStackAudioScreen(modifier: Modifier = Modifier) {
                 textFile.writeText(text)
                 
                 // 更新 UI 状态
-                isProcessing = false
-                resultText = text
-                textFileExists = true
-                statusText = "转换成功！"
+                context.mainExecutor.execute {
+                    isProcessing = false
+                    resultText = text
+                    textFileExists = true
+                    statusText = "转换成功！"
+                }
                 fis.close()
             } catch (e: Exception) {
                 Log.e(tag, "Decoding failed", e)
-                isProcessing = false
-                statusText = "转换失败：${e.message}"
+                context.mainExecutor.execute {
+                    isProcessing = false
+                    statusText = "转换失败：${e.message}"
+                }
             }
         }
     }
@@ -191,7 +239,8 @@ fun FullStackAudioScreen(modifier: Modifier = Modifier) {
 
     Column(modifier = modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Card(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp).fillMaxSize()) {
+            val scrollState = rememberScrollState()
+            Column(modifier = Modifier.padding(16.dp).fillMaxSize().verticalScroll(scrollState)) {
                 Text("状态: $statusText", style = MaterialTheme.typography.labelMedium)
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                 Text(
